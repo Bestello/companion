@@ -15,6 +15,15 @@ import WireKit
         /// STUB_VERSION for the patched firmware
         let stub: Int
         let file: URL
+        /// release notes, newest first (`firmwares.changelog`)
+        var changelog: [Note] = []
+    }
+
+    struct Note: Decodable, Hashable {
+        let version: String
+        /// the patched firmware's stub; none for the App Loader
+        var stub: Int?
+        let notes: String
     }
 
     struct Check {
@@ -59,6 +68,16 @@ import WireKit
         return fw.stub > Int(state.stub.version)
     }
 
+    /// What the firmware update brings: the entries newer than the watch's stub (the newest one for a stock watch).
+    func firmwareNotes(_ state: LoaderState?) -> [Note] {
+        guard let notes = check?.firmware?.changelog else { return [] }
+        guard let state else { return Array(notes.prefix(1)) }
+        return notes.filter { ($0.stub ?? 0) > Int(state.stub.version) }
+    }
+
+    /// ponytail: the watch reports only the loader's CRC, so the newest entry; a `crc` per entry if one isn't enough
+    var loaderNotes: [Note] { Array(check?.loader?.changelog.prefix(1) ?? []) }
+
     func updates(_ state: LoaderState?) -> Int { (loaderUpdate(state) ? 1 : 0) + (firmwareUpdate(state) ? 1 : 0) }
 
     /// `account`: a moderator's sign-in also lists the drafts, as fmc.tools does (fmc_pocketbase's list rule decides).
@@ -68,13 +87,13 @@ import WireKit
         defer { checking = false }
         do {
             struct Page: Decodable { var items: [Record] }
-            struct Record: Decodable { var id, collectionId, name, kind, version, image: String; var stub: Int; var published: Bool }
+            struct Record: Decodable { var id, collectionId, name, kind, version, image: String; var stub: Int; var published: Bool; var changelog: [Note]? }
             var url = Account.base.appending(path: "api/collections/firmwares/records")
             url.append(queryItems: [
                 .init(name: "filter", value: "device = 'watch_pro_2' && (kind = 'patched' || kind = 'loader')"),
                 // newest first by creation: a download bumps the live record's `updated`, which hid a moderator's draft
                 .init(name: "sort", value: "-created"),
-                .init(name: "fields", value: "id,collectionId,name,kind,version,image,stub,published"),
+                .init(name: "fields", value: "id,collectionId,name,kind,version,image,stub,published,changelog"),
             ])
             var r = URLRequest(url: url)
             account?.authorize(&r)
@@ -83,7 +102,8 @@ import WireKit
             func release(_ kind: String) -> Release? {
                 records.first { $0.kind == kind }.map {
                     Release(name: $0.published || $0.name.localizedCaseInsensitiveContains("draft") ? $0.name : "\($0.name) (draft)", version: $0.version, stub: $0.stub,
-                            file: Account.base.appending(path: "api/files/\($0.collectionId)/\($0.id)/\($0.image)"))
+                            file: Account.base.appending(path: "api/files/\($0.collectionId)/\($0.id)/\($0.image)"),
+                            changelog: $0.changelog ?? [])
                 }
             }
             var c = Check(firmware: release("patched"), loader: release("loader"))
@@ -237,6 +257,7 @@ struct FirmwareView: View {
                             if let p = f.percent { ProgressView(value: Double(p), total: 100) } else { ProgressView().frame(maxWidth: .infinity) }
                         }
                     }
+                    if model.firmwareUpdate(state) || (state == nil && connected) { whatsNew(model.firmwareNotes(state)) }
                 }
                 if let loader = model.check?.loader {
                     LabeledContent {
@@ -257,6 +278,7 @@ struct FirmwareView: View {
                             Text(loader.version).font(.footnote).foregroundStyle(.secondary)
                         }
                     }
+                    if model.loaderUpdate(state) { whatsNew(model.loaderNotes) }
                 }
                 Button {
                     Task { await model.refresh(account) }
@@ -300,6 +322,21 @@ struct FirmwareView: View {
             Text("The watch talks to one app at a time. Close Nothing X (swipe it away in the app switcher), then install.\n\nThe watch should be charged and the phone next to it. Keep this screen open until the update is sent; the watch then installs it and restarts.\n\nAfterwards Nothing X may not see the watch. Then forget the watch in Bluetooth settings and add it again in Nothing X.")
         }
         .task { if model.check == nil { await model.refresh(account) } }
+    }
+
+    /// The release notes of an update on offer, folded.
+    @ViewBuilder private func whatsNew(_ notes: [FirmwareModel.Note]) -> some View {
+        if !notes.isEmpty {
+            DisclosureGroup("What's new") {
+                ForEach(notes, id: \.self) { n in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(n.version).font(.footnote.weight(.semibold))
+                        Text((try? AttributedString(markdown: n.notes, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+                             ?? AttributedString(n.notes)).font(.footnote)
+                    }
+                }
+            }
+        }
     }
 
     private func flashStatus(_ f: FirmwareModel.Flash) -> some View {

@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
 import java.net.URLEncoder
@@ -59,7 +60,10 @@ import tools.fmc.companion.wire.parseHeader
 
 object FirmwareModel {
     /** `stub`: STUB_VERSION for the patched firmware. */
-    class Release(val name: String, val version: String, val stub: Long, val file: String)
+    class Release(val name: String, val version: String, val stub: Long, val file: String, val changelog: List<Note> = emptyList())
+
+    /** One release's notes (`firmwares.changelog`, newest first); [stub] for the patched firmware, none for the App Loader. */
+    class Note(val version: String, val stub: Long?, val notes: String)
 
     /** `loaderPackage`: the store's loader; its header's CRC tells whether the watch has it, and Update installs it. */
     class Check(val firmware: Release?, val loader: Release?, val loaderPackage: ByteArray?, val loaderHeader: PackageHeader?)
@@ -98,6 +102,15 @@ object FirmwareModel {
         return state != null && fw.stub > state.stub.version
     }
 
+    /** What the firmware update brings: the entries newer than the watch's stub (the newest one for a stock watch). */
+    fun firmwareNotes(state: LoaderState?): List<Note> {
+        val notes = check?.firmware?.changelog ?: return emptyList()
+        return if (state == null) notes.take(1) else notes.filter { (it.stub ?: 0) > state.stub.version }
+    }
+
+    /** ponytail: the watch reports only the loader's CRC, so the newest entry; a `crc` per entry if one isn't enough */
+    val loaderNotes: List<Note> get() = check?.loader?.changelog?.take(1).orEmpty()
+
     fun updates(state: LoaderState?) = (if (loaderUpdate(state)) 1 else 0) + (if (firmwareUpdate(state)) 1 else 0)
 
     /** [token]: a moderator's sign-in also lists the drafts, as fmc.tools does (fmc_pocketbase's list rule decides). */
@@ -109,11 +122,14 @@ object FirmwareModel {
             val filter = enc("device = 'watch_pro_2' && (kind = 'patched' || kind = 'loader')")
             // newest first by creation: a download bumps the live record's `updated`, which hid a moderator's draft
             val items = JSONObject(http("GET", "$FMC/api/collections/firmwares/records?filter=$filter&sort=-created" +
-                "&fields=id,collectionId,name,kind,version,image,stub,published", token = token)).getJSONArray("items")
+                "&fields=id,collectionId,name,kind,version,image,stub,published,changelog", token = token)).getJSONArray("items")
             val records = (0 until items.length()).map(items::getJSONObject)
             fun release(kind: String) = records.firstOrNull { it.optString("kind") == kind }?.let {
                 Release(it.optString("name").let { n -> if (it.optBoolean("published") || n.contains("draft", true)) n else str(R.string.fw_draft, n) }, it.optString("version"), it.optLong("stub"),
-                    "$FMC/api/files/${it.getString("collectionId")}/${it.getString("id")}/${it.getString("image")}")
+                    "$FMC/api/files/${it.getString("collectionId")}/${it.getString("id")}/${it.getString("image")}",
+                    it.optJSONArray("changelog")?.let { a -> (0 until a.length()).map(a::getJSONObject).map { n ->
+                        Note(n.optString("version"), if (n.has("stub")) n.optLong("stub") else null, n.optString("notes"))
+                    } }.orEmpty())
             }
             val loader = release("loader")
             val pkg = loader?.let { download(it.file) }
@@ -288,6 +304,7 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
                             if (p != null) LinearProgressIndicator({ p / 100f }, Modifier.fillMaxWidth().padding(vertical = 8.dp))
                             else LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
                         }
+                        if (offer) WhatsNew(fm.firmwareNotes(state))
                         HorizontalDivider()
                     }
                     fm.check?.loader?.let { loader ->
@@ -303,6 +320,7 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
                                 else -> Text(if (state == null) "" else stringResource(R.string.up_to_date), color = Fmc.secondary)
                             }
                         }
+                        if (fm.loaderUpdate(state)) WhatsNew(fm.loaderNotes)
                         HorizontalDivider()
                     }
                     Row(Modifier.fillMaxWidth().clickable(enabled = !fm.checking) { scope.launch { fm.refresh(model.account.token) } },
@@ -314,6 +332,19 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+/** The release notes of an update on offer, folded. Plain text: the notes are written to read as such. */
+@Composable
+private fun WhatsNew(notes: List<FirmwareModel.Note>) {
+    if (notes.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    Text(stringResource(R.string.whats_new) + if (open) " ▴" else " ▾", Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 8.dp),
+        color = Fmc.secondary, style = MaterialTheme.typography.bodyMedium)
+    if (open) notes.forEach {
+        Text(it.version, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+        Text(it.notes, Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodySmall)
     }
 }
 

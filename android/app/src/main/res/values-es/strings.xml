@@ -200,6 +200,7 @@
     <string name="fw_offer">El firmware ocupa unos 57 MB. Antes de instalar: carga el reloj, deja el teléfono cerca y cierra Nothing X.</string>
     <string name="fw_version_stub">%1$s · stub %2$d</string>
     <string name="up_to_date">Actualizado</string>
+    <string name="whats_new">Novedades</string>
     <string name="check_for_updates">Buscar actualizaciones</string>
 
     <string name="ble_off">El Bluetooth está desactivado.</string>
