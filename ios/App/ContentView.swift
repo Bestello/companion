@@ -344,8 +344,10 @@ struct FacesOnWatchSection: View {
             // right after a connect or Bluetooth coming back the watch can be slow to answer: once more
             DevLog.shared.log("faces: no answer, again")
             await read(bind: false, retry: false)
-        } catch UploadError.authFailed where !bind, WireError.timeout where !bind {
-            DevLog.shared.log("faces: \(error is UploadError ? "the saved stock key was refused" : "no answer"), the list stays as last read")
+        } catch UploadError.authFailed where !bind {
+            DevLog.shared.log("faces: the saved stock key was refused, the list stays as last read")
+        } catch WireError.timeout where !bind {
+            DevLog.shared.log("faces: no answer, the list stays as last read")
         } catch {
             DevLog.shared.log("faces: \(error.localizedDescription)")
             self.error = String(localized: "Couldn't read the faces on the watch: \(error.localizedDescription)")
