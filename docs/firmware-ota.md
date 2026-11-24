@@ -5,9 +5,9 @@ The Firmware page installs fmc.tools' `patched` firmware over the stock OTA: Wir
 site's verdicts and written bytes into `ota-vectors.json`, which both test suites replay.
 
 Release notes come from `firmwares.changelog` (fmc_pocketbase migration `1755300000_firmware_changelog.js`):
-`[{version, stub?, notes}]`, newest first. With an update on offer the page folds them under "What's new": for the
-patched firmware the entries newer than the watch's stub (the newest one on a stock watch), for the App Loader the
-newest entry, since the watch reports only its CRC.
+`[{version, stub?, notes}]`, newest first. An (i) in front of a release's name opens them: for the patched firmware the
+entries newer than the watch's stub when an update is on offer, else the installed stub's entry (the newest one on a
+stock watch); for the App Loader the newest entry, since the watch reports only its CRC.
 
 ## Emulator run (2026-11-18)
 

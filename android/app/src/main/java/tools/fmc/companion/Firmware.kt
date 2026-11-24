@@ -11,7 +11,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -102,13 +106,22 @@ object FirmwareModel {
         return state != null && fw.stub > state.stub.version
     }
 
-    /** What the firmware update brings: the entries newer than the watch's stub (the newest one for a stock watch). */
+    /**
+     * What the firmware update brings (the entries newer than the watch's stub), or with none on offer what the
+     * installed stub brought; the newest entry for a stock watch.
+     */
     fun firmwareNotes(state: LoaderState?): List<Note> {
         val notes = check?.firmware?.changelog ?: return emptyList()
-        return if (state == null) notes.take(1) else notes.filter { (it.stub ?: 0) > state.stub.version }
+        if (state == null) return notes.take(1)
+        val stub = state.stub.version
+        return if (firmwareUpdate(state)) notes.filter { (it.stub ?: 0) > stub } else notes.filter { it.stub == stub }
     }
 
-    /** ponytail: the watch reports only the loader's CRC, so the newest entry; a `crc` per entry if one isn't enough */
+    /**
+     * The newest entry: the update on offer, or the installed loader when it is the store's.
+     * ponytail: the watch reports only the loader's CRC, so an older installed loader shows nothing of its own;
+     * a `crc` per entry if that matters
+     */
     val loaderNotes: List<Note> get() = check?.loader?.changelog?.take(1).orEmpty()
 
     fun updates(state: LoaderState?) = (if (loaderUpdate(state)) 1 else 0) + (if (firmwareUpdate(state)) 1 else 0)
@@ -225,6 +238,8 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
     val connected = model.phase is Phase.Checked
     LaunchedEffect(Unit) { if (fm.check == null) fm.refresh(model.account.token) }
     var confirmFlash by remember { mutableStateOf(false) }
+    var notes by remember { mutableStateOf<List<FirmwareModel.Note>?>(null) }
+    notes?.let { NotesDialog(it) { notes = null } }
     // a 57 MB update: the screen stays on while it runs, and the time left ticks
     val view = LocalView.current
     val flashing = fm.flash != null
@@ -247,8 +262,12 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
     )
 
     @Composable
-    fun row(label: String, detail: String? = null, value: @Composable () -> Unit) =
+    fun row(label: String, detail: String? = null, info: List<FirmwareModel.Note>? = null, value: @Composable () -> Unit) =
         Row(verticalAlignment = Alignment.CenterVertically) {
+            // the release notes (null: a row without a release)
+            if (info != null) IconButton({ notes = info }) {
+                Icon(Icons.Outlined.Info, stringResource(R.string.whats_new), tint = Fmc.secondary)
+            }
             Column(Modifier.weight(1f)) {
                 Text(label)
                 detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = Fmc.secondary) }
@@ -289,26 +308,21 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
                 }
                 Section("fmc.tools", footer = footer) {
                     fm.check?.firmware?.let { fw ->
-                        row(fw.name, stringResource(R.string.fw_version_stub, fw.version, fw.stub)) {
+                        row(fw.name, stringResource(R.string.fw_version_stub, fw.version, fw.stub), fm.firmwareNotes(state)) {
                             when {
-                                f != null -> Text(f.percent?.let { "$it%" } ?: "", color = Fmc.secondary)
+                                // in the button's place, as the App Loader's; the percent and time left are in the footer
+                                f != null -> f.percent?.let { p -> LinearProgressIndicator({ p / 100f }, Modifier.width(80.dp)) }
+                                    ?: CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                                 offer -> Button({ confirmFlash = true }, enabled = fm.progress == null) {
                                     Text(if (state == null) stringResource(R.string.install) else stringResource(R.string.update))
                                 }
-                                else -> Text(if (state == null) "" else stringResource(R.string.up_to_date), color = Fmc.secondary)
+                                else -> Text(if (state == null) "" else stringResource(R.string.up_to_date), color = Fmc.secondary, maxLines = 1, softWrap = false)
                             }
                         }
-                        // the whole row's width: a 57 MB update is long enough to watch
-                        fm.flash?.let { f ->
-                            val p = f.percent
-                            if (p != null) LinearProgressIndicator({ p / 100f }, Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                            else LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                        }
-                        if (offer) WhatsNew(fm.firmwareNotes(state))
                         HorizontalDivider()
                     }
                     fm.check?.loader?.let { loader ->
-                        row(loader.name, loader.version) {
+                        row(loader.name, loader.version, fm.loaderNotes) {
                             val p = fm.progress
                             when {
                                 p != null -> LinearProgressIndicator({ p.toFloat() }, Modifier.width(80.dp))
@@ -317,10 +331,9 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
                                     enabled = fm.check?.loaderPackage != null) {
                                     Text(if (state?.loader == null) stringResource(R.string.install) else stringResource(R.string.update))
                                 }
-                                else -> Text(if (state == null) "" else stringResource(R.string.up_to_date), color = Fmc.secondary)
+                                else -> Text(if (state == null) "" else stringResource(R.string.up_to_date), color = Fmc.secondary, maxLines = 1, softWrap = false)
                             }
                         }
-                        if (fm.loaderUpdate(state)) WhatsNew(fm.loaderNotes)
                         HorizontalDivider()
                     }
                     Row(Modifier.fillMaxWidth().clickable(enabled = !fm.checking) { scope.launch { fm.refresh(model.account.token) } },
@@ -335,18 +348,22 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
     }
 }
 
-/** The release notes of an update on offer, folded. Plain text: the notes are written to read as such. */
+/** A release's notes. Plain text: the notes are written to read as such. */
 @Composable
-private fun WhatsNew(notes: List<FirmwareModel.Note>) {
-    if (notes.isEmpty()) return
-    var open by remember { mutableStateOf(false) }
-    Text(stringResource(R.string.whats_new) + if (open) " ▴" else " ▾", Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 8.dp),
-        color = Fmc.secondary, style = MaterialTheme.typography.bodyMedium)
-    if (open) notes.forEach {
-        Text(it.version, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-        Text(it.notes, Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.bodySmall)
-    }
-}
+private fun NotesDialog(notes: List<FirmwareModel.Note>, close: () -> Unit) = AlertDialog(
+    onDismissRequest = close,
+    title = { Text(stringResource(R.string.whats_new)) },
+    text = {
+        if (notes.isEmpty()) Text(stringResource(R.string.no_release_notes), color = Fmc.secondary)
+        else LazyColumn {
+            items(notes.size) { i ->
+                Text(notes[i].version, fontWeight = FontWeight.SemiBold)
+                Text(notes[i].notes, Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    },
+    confirmButton = { TextButton(close) { Text(stringResource(R.string.ok)) } },
+)
 
 /** One package over K (the loader or an app, into its own slot); the services' listener holds K, so it is off meanwhile. */
 suspend fun kInstall(context: Context, model: AppModel, pkg: ByteArray, progress: (Double) -> Unit) =

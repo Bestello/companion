@@ -201,6 +201,7 @@
     <string name="fw_version_stub">%1$s · stub %2$d</string>
     <string name="up_to_date">Actualizado</string>
     <string name="whats_new">Novedades</string>
+    <string name="no_release_notes">Esta versión no tiene notas.</string>
     <string name="check_for_updates">Buscar actualizaciones</string>
 
     <string name="ble_off">El Bluetooth está desactivado.</string>

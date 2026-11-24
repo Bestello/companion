@@ -68,14 +68,18 @@ import WireKit
         return fw.stub > Int(state.stub.version)
     }
 
-    /// What the firmware update brings: the entries newer than the watch's stub (the newest one for a stock watch).
+    /// What the firmware update brings (the entries newer than the watch's stub), or with none on offer what the
+    /// installed stub brought; the newest entry for a stock watch.
     func firmwareNotes(_ state: LoaderState?) -> [Note] {
         guard let notes = check?.firmware?.changelog else { return [] }
         guard let state else { return Array(notes.prefix(1)) }
-        return notes.filter { ($0.stub ?? 0) > Int(state.stub.version) }
+        let stub = Int(state.stub.version)
+        return firmwareUpdate(state) ? notes.filter { ($0.stub ?? 0) > stub } : notes.filter { $0.stub == stub }
     }
 
-    /// ponytail: the watch reports only the loader's CRC, so the newest entry; a `crc` per entry if one isn't enough
+    /// The newest entry: the update on offer, or the installed loader when it is the store's.
+    /// ponytail: the watch reports only the loader's CRC, so an older installed loader shows nothing of its own;
+    /// a `crc` per entry if that matters
     var loaderNotes: [Note] { Array(check?.loader?.changelog.prefix(1) ?? []) }
 
     func updates(_ state: LoaderState?) -> Int { (loaderUpdate(state) ? 1 : 0) + (firmwareUpdate(state) ? 1 : 0) }
@@ -211,6 +215,7 @@ struct FirmwareView: View {
     @Environment(Account.self) private var account
     private var model = FirmwareModel.shared
     @State private var confirmFlash = false
+    @State private var notes: [FirmwareModel.Note]?
 
     var body: some View {
         let state = watch.loader
@@ -235,29 +240,20 @@ struct FirmwareView: View {
 
             Section {
                 if let fw = model.check?.firmware {
-                    VStack(spacing: 10) {
-                        LabeledContent {
-                            if let f = model.flash {
-                                Text(f.percent.map { "\($0)%" } ?? "").monospacedDigit().foregroundStyle(.secondary)
-                            } else if model.firmwareUpdate(state) || (state == nil && connected) {
-                                Button(state == nil ? "Install" : "Update") { confirmFlash = true }
-                                    .buttonStyle(.borderedProminent)
-                                    .disabled(model.progress != nil)
-                            } else {
-                                Text(state == nil ? "" : "Up to date").foregroundStyle(.secondary)
-                            }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(fw.name)
-                                Text("\(fw.version) · stub \(fw.stub)").font(.footnote).foregroundStyle(.secondary)
-                            }
-                        }
-                        // the whole row's width: a 57 MB update is long enough to watch
+                    LabeledContent {
                         if let f = model.flash {
-                            if let p = f.percent { ProgressView(value: Double(p), total: 100) } else { ProgressView().frame(maxWidth: .infinity) }
+                            // in the button's place, as the App Loader's; the percent and time left are in the footer
+                            if let p = f.percent { ProgressView(value: Double(p), total: 100).frame(width: 80) } else { ProgressView() }
+                        } else if model.firmwareUpdate(state) || (state == nil && connected) {
+                            Button(state == nil ? "Install" : "Update") { confirmFlash = true }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(model.progress != nil)
+                        } else {
+                            Text(state == nil ? "" : "Up to date").foregroundStyle(.secondary).fixedSize()
                         }
+                    } label: {
+                        named(fw.name, "\(fw.version) · stub \(fw.stub)", model.firmwareNotes(state))
                     }
-                    if model.firmwareUpdate(state) || (state == nil && connected) { whatsNew(model.firmwareNotes(state)) }
                 }
                 if let loader = model.check?.loader {
                     LabeledContent {
@@ -270,15 +266,11 @@ struct FirmwareView: View {
                         } else if let p = model.progress {
                             ProgressView(value: p).frame(width: 80)
                         } else {
-                            Text(state == nil ? "" : "Up to date").foregroundStyle(.secondary)
+                            Text(state == nil ? "" : "Up to date").foregroundStyle(.secondary).fixedSize()
                         }
                     } label: {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(loader.name)
-                            Text(loader.version).font(.footnote).foregroundStyle(.secondary)
-                        }
+                        named(loader.name, loader.version, model.loaderNotes)
                     }
-                    if model.loaderUpdate(state) { whatsNew(model.loaderNotes) }
                 }
                 Button {
                     Task { await model.refresh(account) }
@@ -308,6 +300,9 @@ struct FirmwareView: View {
             }
         }
         .navigationTitle("Firmware")
+        .sheet(isPresented: Binding { notes != nil } set: { if !$0 { notes = nil } }) {
+            if let notes { notesSheet(notes) }
+        }
         .alert("Close Nothing X first", isPresented: $confirmFlash) {
             // not tied to this screen: the wait goes on if the user leaves it
             Button("Install") {
@@ -324,19 +319,35 @@ struct FirmwareView: View {
         .task { if model.check == nil { await model.refresh(account) } }
     }
 
-    /// The release notes of an update on offer, folded.
-    @ViewBuilder private func whatsNew(_ notes: [FirmwareModel.Note]) -> some View {
-        if !notes.isEmpty {
-            DisclosureGroup("What's new") {
+    /// A release's name and version, with an (i) in front that opens its release notes.
+    private func named(_ name: String, _ version: String, _ notes: [FirmwareModel.Note]) -> some View {
+        HStack(spacing: 10) {
+            Button { self.notes = notes } label: { Image(systemName: "info.circle") }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("What's new")
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name)
+                Text(version).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func notesSheet(_ notes: [FirmwareModel.Note]) -> some View {
+        NavigationStack {
+            List {
+                if notes.isEmpty { Text("No release notes for this version.").foregroundStyle(.secondary) }
                 ForEach(notes, id: \.self) { n in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(n.version).font(.footnote.weight(.semibold))
+                    Section(n.version) {
                         Text((try? AttributedString(markdown: n.notes, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-                             ?? AttributedString(n.notes)).font(.footnote)
+                             ?? AttributedString(n.notes))
                     }
                 }
             }
+            .navigationTitle("What's new")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { self.notes = nil } }
         }
+        .presentationDetents([.medium, .large])
     }
 
     private func flashStatus(_ f: FirmwareModel.Flash) -> some View {

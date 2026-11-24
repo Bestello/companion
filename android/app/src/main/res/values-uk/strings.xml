@@ -201,6 +201,7 @@
     <string name="fw_version_stub">%1$s · stub %2$d</string>
     <string name="up_to_date">Актуальна версія</string>
     <string name="whats_new">Що нового</string>
+    <string name="no_release_notes">Для цієї версії немає опису змін.</string>
     <string name="check_for_updates">Перевірити оновлення</string>
 
     <string name="ble_off">Bluetooth вимкнено.</string>
