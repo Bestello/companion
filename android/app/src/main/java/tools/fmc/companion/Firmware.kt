@@ -141,7 +141,7 @@ object FirmwareModel {
                 Release(it.optString("name").let { n -> if (it.optBoolean("published") || n.contains("draft", true)) n else str(R.string.fw_draft, n) }, it.optString("version"), it.optLong("stub"),
                     "$FMC/api/files/${it.getString("collectionId")}/${it.getString("id")}/${it.getString("image")}",
                     it.optJSONArray("changelog")?.let { a -> (0 until a.length()).map(a::getJSONObject).map { n ->
-                        Note(n.optString("version"), if (n.has("stub")) n.optLong("stub") else null, n.optString("notes"))
+                        Note(n.optString("version"), if (n.isNull("stub")) null else n.optLong("stub"), n.optString("notes"))
                     } }.orEmpty())
             }
             val loader = release("loader")
