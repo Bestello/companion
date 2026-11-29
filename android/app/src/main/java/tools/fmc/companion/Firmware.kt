@@ -11,7 +11,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -35,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewModelScope
 import java.net.URLEncoder
@@ -59,7 +64,10 @@ import tools.fmc.companion.wire.parseHeader
 
 object FirmwareModel {
     /** `stub`: STUB_VERSION for the patched firmware. */
-    class Release(val name: String, val version: String, val stub: Long, val file: String)
+    class Release(val name: String, val version: String, val stub: Long, val file: String, val changelog: List<Note> = emptyList())
+
+    /** One release's notes (`firmwares.changelog`, newest first); [stub] for the patched firmware, none for the App Loader. */
+    class Note(val version: String, val stub: Long?, val notes: String)
 
     /** `loaderPackage`: the store's loader; its header's CRC tells whether the watch has it, and Update installs it. */
     class Check(val firmware: Release?, val loader: Release?, val loaderPackage: ByteArray?, val loaderHeader: PackageHeader?)
@@ -98,6 +106,24 @@ object FirmwareModel {
         return state != null && fw.stub > state.stub.version
     }
 
+    /**
+     * What the firmware update brings (the entries newer than the watch's stub), or with none on offer what the
+     * installed stub brought; the newest entry for a stock watch.
+     */
+    fun firmwareNotes(state: LoaderState?): List<Note> {
+        val notes = check?.firmware?.changelog ?: return emptyList()
+        if (state == null) return notes.take(1)
+        val stub = state.stub.version
+        return if (firmwareUpdate(state)) notes.filter { (it.stub ?: 0) > stub } else notes.filter { it.stub == stub }
+    }
+
+    /**
+     * The newest entry: the update on offer, or the installed loader when it is the store's.
+     * ponytail: the watch reports only the loader's CRC, so an older installed loader shows nothing of its own;
+     * a `crc` per entry if that matters
+     */
+    val loaderNotes: List<Note> get() = check?.loader?.changelog?.take(1).orEmpty()
+
     fun updates(state: LoaderState?) = (if (loaderUpdate(state)) 1 else 0) + (if (firmwareUpdate(state)) 1 else 0)
 
     /** [token]: a moderator's sign-in also lists the drafts, as fmc.tools does (fmc_pocketbase's list rule decides). */
@@ -109,11 +135,14 @@ object FirmwareModel {
             val filter = enc("device = 'watch_pro_2' && (kind = 'patched' || kind = 'loader')")
             // newest first by creation: a download bumps the live record's `updated`, which hid a moderator's draft
             val items = JSONObject(http("GET", "$FMC/api/collections/firmwares/records?filter=$filter&sort=-created" +
-                "&fields=id,collectionId,name,kind,version,image,stub,published", token = token)).getJSONArray("items")
+                "&fields=id,collectionId,name,kind,version,image,stub,published,changelog", token = token)).getJSONArray("items")
             val records = (0 until items.length()).map(items::getJSONObject)
             fun release(kind: String) = records.firstOrNull { it.optString("kind") == kind }?.let {
                 Release(it.optString("name").let { n -> if (it.optBoolean("published") || n.contains("draft", true)) n else str(R.string.fw_draft, n) }, it.optString("version"), it.optLong("stub"),
-                    "$FMC/api/files/${it.getString("collectionId")}/${it.getString("id")}/${it.getString("image")}")
+                    "$FMC/api/files/${it.getString("collectionId")}/${it.getString("id")}/${it.getString("image")}",
+                    it.optJSONArray("changelog")?.let { a -> (0 until a.length()).map(a::getJSONObject).map { n ->
+                        Note(n.optString("version"), if (n.isNull("stub")) null else n.optLong("stub"), n.optString("notes"))
+                    } }.orEmpty())
             }
             val loader = release("loader")
             val pkg = loader?.let { download(it.file) }
@@ -209,6 +238,8 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
     val connected = model.phase is Phase.Checked
     LaunchedEffect(Unit) { if (fm.check == null) fm.refresh(model.account.token) }
     var confirmFlash by remember { mutableStateOf(false) }
+    var notes by remember { mutableStateOf<List<FirmwareModel.Note>?>(null) }
+    notes?.let { NotesDialog(it) { notes = null } }
     // a 57 MB update: the screen stays on while it runs, and the time left ticks
     val view = LocalView.current
     val flashing = fm.flash != null
@@ -231,8 +262,12 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
     )
 
     @Composable
-    fun row(label: String, detail: String? = null, value: @Composable () -> Unit) =
+    fun row(label: String, detail: String? = null, info: List<FirmwareModel.Note>? = null, value: @Composable () -> Unit) =
         Row(verticalAlignment = Alignment.CenterVertically) {
+            // the release notes (null: a row without a release)
+            if (info != null) IconButton({ notes = info }) {
+                Icon(Icons.Outlined.Info, stringResource(R.string.whats_new), tint = Fmc.secondary)
+            }
             Column(Modifier.weight(1f)) {
                 Text(label)
                 detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = Fmc.secondary) }
@@ -273,25 +308,21 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
                 }
                 Section("fmc.tools", footer = footer) {
                     fm.check?.firmware?.let { fw ->
-                        row(fw.name, stringResource(R.string.fw_version_stub, fw.version, fw.stub)) {
+                        row(fw.name, stringResource(R.string.fw_version_stub, fw.version, fw.stub), fm.firmwareNotes(state)) {
                             when {
-                                f != null -> Text(f.percent?.let { "$it%" } ?: "", color = Fmc.secondary)
+                                // in the button's place, as the App Loader's; the percent and time left are in the footer
+                                f != null -> f.percent?.let { p -> LinearProgressIndicator({ p / 100f }, Modifier.width(80.dp)) }
+                                    ?: CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                                 offer -> Button({ confirmFlash = true }, enabled = fm.progress == null) {
                                     Text(if (state == null) stringResource(R.string.install) else stringResource(R.string.update))
                                 }
-                                else -> Text(if (state == null) "" else stringResource(R.string.up_to_date), color = Fmc.secondary)
+                                else -> Text(if (state == null) "" else stringResource(R.string.up_to_date), color = Fmc.secondary, maxLines = 1, softWrap = false)
                             }
-                        }
-                        // the whole row's width: a 57 MB update is long enough to watch
-                        fm.flash?.let { f ->
-                            val p = f.percent
-                            if (p != null) LinearProgressIndicator({ p / 100f }, Modifier.fillMaxWidth().padding(vertical = 8.dp))
-                            else LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
                         }
                         HorizontalDivider()
                     }
                     fm.check?.loader?.let { loader ->
-                        row(loader.name, loader.version) {
+                        row(loader.name, loader.version, fm.loaderNotes) {
                             val p = fm.progress
                             when {
                                 p != null -> LinearProgressIndicator({ p.toFloat() }, Modifier.width(80.dp))
@@ -300,7 +331,7 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
                                     enabled = fm.check?.loaderPackage != null) {
                                     Text(if (state?.loader == null) stringResource(R.string.install) else stringResource(R.string.update))
                                 }
-                                else -> Text(if (state == null) "" else stringResource(R.string.up_to_date), color = Fmc.secondary)
+                                else -> Text(if (state == null) "" else stringResource(R.string.up_to_date), color = Fmc.secondary, maxLines = 1, softWrap = false)
                             }
                         }
                         HorizontalDivider()
@@ -316,6 +347,23 @@ fun FirmwareScreen(model: AppModel, back: () -> Unit) {
         }
     }
 }
+
+/** A release's notes. Plain text: the notes are written to read as such. */
+@Composable
+private fun NotesDialog(notes: List<FirmwareModel.Note>, close: () -> Unit) = AlertDialog(
+    onDismissRequest = close,
+    title = { Text(stringResource(R.string.whats_new)) },
+    text = {
+        if (notes.isEmpty()) Text(stringResource(R.string.no_release_notes), color = Fmc.secondary)
+        else LazyColumn {
+            items(notes.size) { i ->
+                Text(notes[i].version, fontWeight = FontWeight.SemiBold)
+                Text(notes[i].notes, Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    },
+    confirmButton = { TextButton(close) { Text(stringResource(R.string.ok)) } },
+)
 
 /** One package over K (the loader or an app, into its own slot); the services' listener holds K, so it is off meanwhile. */
 suspend fun kInstall(context: Context, model: AppModel, pkg: ByteArray, progress: (Double) -> Unit) =
