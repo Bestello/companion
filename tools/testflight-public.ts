@@ -1,0 +1,62 @@
+// Puts an uploaded build into TestFlight's external (public) group and submits it for Beta App Review.
+// bun tools/testflight-public.ts <build number>   (`make ios-testflight` runs it after the upload)
+// env: ASC_KEY_ID, ASC_ISSUER, ASC_KEY_PATH; ASC_GROUP picks the group by name when there are several external ones.
+import { readFileSync } from "fs";
+
+const BUNDLE = "tools.fmc.companion";
+const build = process.argv[2];
+const { ASC_KEY_ID: kid, ASC_ISSUER: iss, ASC_KEY_PATH: keyPath, ASC_GROUP: groupName } = process.env;
+if (!build || !kid || !iss || !keyPath) throw new Error("usage: ASC_KEY_ID=… ASC_ISSUER=… ASC_KEY_PATH=… bun tools/testflight-public.ts <build>");
+
+const b64url = (b: ArrayBuffer | Uint8Array | string) =>
+  Buffer.from(typeof b === "string" ? b : new Uint8Array(b)).toString("base64url");
+const pem = readFileSync(keyPath, "utf8").replace(/-----[^-]+-----|\s/g, "");
+const key = await crypto.subtle.importKey("pkcs8", Buffer.from(pem, "base64"), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+
+// ponytail: a fresh 20-minute token per request, cheap next to the network
+async function token() {
+  const now = Math.floor(Date.now() / 1000);
+  const body = `${b64url(JSON.stringify({ alg: "ES256", kid, typ: "JWT" }))}.${b64url(JSON.stringify({ iss, iat: now, exp: now + 1200, aud: "appstoreconnect-v1" }))}`;
+  return `${body}.${b64url(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(body)))}`;
+}
+
+async function asc(path: string, init: { method?: string; body?: unknown } = {}): Promise<any> {
+  const r = await fetch(`https://api.appstoreconnect.apple.com/v1/${path}`, {
+    method: init.method ?? "GET",
+    headers: { Authorization: `Bearer ${await token()}`, "Content-Type": "application/json" },
+    body: init.body && JSON.stringify(init.body),
+  });
+  const text = await r.text();
+  if (!r.ok) throw Object.assign(new Error(`${init.method ?? "GET"} ${path}: ${r.status} ${text}`), { status: r.status });
+  return text ? JSON.parse(text) : null;
+}
+
+const app = (await asc(`apps?filter[bundleId]=${BUNDLE}`)).data[0];
+if (!app) throw new Error(`no app ${BUNDLE} in App Store Connect`);
+
+const groups = (await asc(`apps/${app.id}/betaGroups?limit=200`)).data.filter((g: any) => !g.attributes.isInternalGroup);
+const group = groupName ? groups.find((g: any) => g.attributes.name === groupName) : groups[0];
+if (!group || (!groupName && groups.length > 1))
+  throw new Error(`pick an external group with ASC_GROUP: ${groups.map((g: any) => g.attributes.name).join(", ") || "none, create one in TestFlight"}`);
+
+// the upload shows up after a minute or two, then processes for 5-15
+let b: any;
+for (let i = 0; ; i++) {
+  b = (await asc(`builds?filter[app]=${app.id}&filter[version]=${build}&limit=1`)).data[0];
+  const state = b?.attributes.processingState;
+  if (state === "VALID") break;
+  if (state === "FAILED" || state === "INVALID") throw new Error(`build ${build} is ${state}`);
+  if (i >= 60) throw new Error(`build ${build} not processed after 30 min (${state ?? "not listed"}); run again later`);
+  console.log(`build ${build}: ${state ?? "not listed yet"}, waiting`);
+  await Bun.sleep(30_000);
+}
+
+await asc(`betaGroups/${group.id}/relationships/builds`, { method: "POST", body: { data: [{ type: "builds", id: b.id }] } });
+console.log(`build ${build} added to "${group.attributes.name}"`);
+try {
+  await asc("betaAppReviewSubmissions", { method: "POST", body: { data: { type: "betaAppReviewSubmissions", relationships: { build: { data: { type: "builds", id: b.id } } } } } });
+  console.log("submitted for Beta App Review; testers get it once approved");
+} catch (e: any) {
+  if (e.status !== 409) throw e;
+  console.log(`not submitted: ${e.message}`); // already submitted, or approval not needed for this build
+}
